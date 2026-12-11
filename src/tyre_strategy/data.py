@@ -29,6 +29,7 @@ OUTLIER_FACTOR = 1.07
 
 # OpenF1 allows 3 requests per second without an account.
 _MIN_SECONDS_BETWEEN_REQUESTS = 0.4
+_MAX_RETRIES = 6
 _last_request = 0.0
 
 
@@ -40,11 +41,16 @@ def _get(endpoint: str, **params) -> list[dict]:
     if path.exists():
         return json.loads(path.read_text())
 
-    wait = _MIN_SECONDS_BETWEEN_REQUESTS - (time.monotonic() - _last_request)
-    if wait > 0:
-        time.sleep(wait)
-    response = requests.get(f"{API_URL}/{endpoint}", params=params, timeout=30)
-    _last_request = time.monotonic()
+    for attempt in range(_MAX_RETRIES):
+        wait = _MIN_SECONDS_BETWEEN_REQUESTS - (time.monotonic() - _last_request)
+        if wait > 0:
+            time.sleep(wait)
+        response = requests.get(f"{API_URL}/{endpoint}", params=params, timeout=60)
+        _last_request = time.monotonic()
+        if response.status_code != 429:
+            break
+        # Too many requests: back off (honour Retry-After if the server sends it).
+        time.sleep(float(response.headers.get("Retry-After", 5 * (attempt + 1))))
 
     if response.status_code == 404:  # OpenF1 answers "No results found" with 404
         data = []
@@ -57,18 +63,27 @@ def _get(endpoint: str, **params) -> list[dict]:
     return data
 
 
-def find_race(year: int, country: str) -> dict:
-    """Session info of a Grand Prix race, e.g. find_race(2024, "Bahrain")."""
-    sessions = _get("sessions", year=year, country_name=country, session_name="Race")
-    if not sessions:
-        raise ValueError(f"No race found for {country} {year}")
-    return sessions[0]
+def list_races(year: int) -> list[dict]:
+    """All Grand Prix races of a season that took place (sprints excluded)."""
+    sessions = _get("sessions", year=year, session_name="Race")
+    return [s for s in sessions if not s.get("is_cancelled")]
 
 
-def list_races(year: int) -> pd.DataFrame:
-    """All Grand Prix races of a season (sprints excluded)."""
-    sessions = pd.DataFrame(_get("sessions", year=year, session_name="Race"))
-    return sessions[["session_key", "country_name", "circuit_short_name", "date_start"]]
+def find_race(year: int, name: str) -> dict:
+    """Session info of one race, by country or circuit.
+
+    find_race(2024, "Bahrain") or find_race(2024, "Monza"). Countries with
+    more than one race (Italy, United States) need the circuit name.
+    """
+    name = name.lower()
+    matches = [
+        s for s in list_races(year)
+        if name in (s["country_name"].lower(), s["circuit_short_name"].lower())
+    ]
+    if len(matches) != 1:
+        options = ", ".join(s["circuit_short_name"] for s in matches) or "none"
+        raise ValueError(f"{len(matches)} races match {name!r} in {year} ({options})")
+    return matches[0]
 
 
 def _neutralised_laps(race_control: pd.DataFrame) -> set[int]:
@@ -91,9 +106,13 @@ def _neutralised_laps(race_control: pd.DataFrame) -> set[int]:
     return laps
 
 
-def race_laps(year: int, country: str) -> pd.DataFrame:
+def race_laps(year: int, name: str) -> pd.DataFrame:
     """All laps of a race with tyre, pit, weather and safety-car information."""
-    session = find_race(year, country)
+    return session_laps(find_race(year, name))
+
+
+def session_laps(session: dict) -> pd.DataFrame:
+    """All laps of a race session (one entry of list_races)."""
     key = session["session_key"]
 
     laps = pd.DataFrame(_get("laps", session_key=key))
@@ -156,14 +175,15 @@ def race_laps(year: int, country: str) -> pd.DataFrame:
         }
     )
 
-    df["Year"] = year
-    df["Event"] = country
+    df["Year"] = session["year"]
+    df["Event"] = session["circuit_short_name"]
+    df["Country"] = session["country_name"]
     df["TotalLaps"] = int(df["LapNumber"].max())
     df["TyreLife"] = pd.to_numeric(df["TyreLife"])
     df["Stint"] = pd.to_numeric(df["Stint"])
 
     columns = [
-        "Year", "Event", "Driver", "DriverNumber", "Team", "LapNumber", "LapTimeSeconds",
+        "Year", "Event", "Country", "Driver", "DriverNumber", "Team", "LapNumber", "LapTimeSeconds",
         "Compound", "Stint", "TyreLife", "IsPitInLap", "IsPitOutLap", "IsNeutralised",
         "TrackTemp", "AirTemp", "Rainfall", "TotalLaps", "LapStart",
     ]
@@ -203,6 +223,6 @@ def add_fuel_correction(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def prepare_race(year: int, country: str) -> pd.DataFrame:
+def prepare_race(year: int, name: str) -> pd.DataFrame:
     """Load, clean and fuel-correct one race in a single call."""
-    return add_fuel_correction(clean_laps(race_laps(year, country)))
+    return add_fuel_correction(clean_laps(race_laps(year, name)))
