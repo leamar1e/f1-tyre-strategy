@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+__init__.py
+
+# FastF1 download cache and generated data
+data/cache/
+data/*.parquet
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
