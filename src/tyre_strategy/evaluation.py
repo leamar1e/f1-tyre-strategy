@@ -136,3 +136,80 @@ def degradation_by_track(df: pd.DataFrame, compound: str = "HARD") -> pd.DataFra
         columns=["Event", "DegSecondsPerLap"],
     )
     return table.sort_values("DegSecondsPerLap", ascending=False).reset_index(drop=True)
+
+
+class CompoundNumberLines:
+    """One straight line per Pirelli compound (C1-C6) instead of hard/medium/soft."""
+
+    name = "Line per Pirelli compound (C1-C6)"
+
+    def fit(self, train):
+        self.lines = _fit_lines(train, ["CompoundNumber"])
+        self.fallback = CompoundLines().fit(train)
+        return self
+
+    def predict(self, test):
+        fallback = self.fallback.predict(test)
+        out = []
+        for i, (number, life) in enumerate(zip(test["CompoundNumber"], test["TyreLife"])):
+            line = self.lines.get((number,))
+            out.append(line[0] + line[1] * life if line else fallback[i])
+        return np.array(out)
+
+
+class GradientBoosting:
+    """Gradient-boosted trees on tyre, weather and race features.
+
+    Trained with absolute error, the same measure we evaluate with, so single
+    very slow laps (traffic, mistakes) pull the model less.
+    """
+
+    def __init__(self, features, categorical=(), name=None, **params):
+        self.features = list(features)
+        self.categorical = [f for f in categorical if f in self.features]
+        self.name = name or "Gradient boosting"
+        self.params = {
+            "loss": "absolute_error", "learning_rate": 0.05, "max_iter": 300,
+            "max_leaf_nodes": 15, "min_samples_leaf": 200, "random_state": 0,
+        } | params
+
+    def _matrix(self, df):
+        X = df[self.features].copy()
+        for column in self.categorical:
+            X[column] = pd.Categorical(X[column], categories=self.categories[column])
+        return X
+
+    def fit(self, train):
+        from sklearn.ensemble import HistGradientBoostingRegressor
+
+        self.categories = {c: sorted(train[c].unique()) for c in self.categorical}
+        self.model = HistGradientBoostingRegressor(
+            categorical_features="from_dtype", **self.params
+        )
+        self.model.fit(self._matrix(train), train["PaceDelta"])
+        return self
+
+    def predict(self, test):
+        return self.model.predict(self._matrix(test))
+
+
+def gap_closed(results: pd.DataFrame) -> pd.Series:
+    """Share of the explainable error each model removes.
+
+    0 = no better than "no degradation", 1 = as good as the oracle.
+    Expects the first row to be the no-degradation baseline and the last the oracle.
+    """
+    mae = results["MAE (s)"]
+    share = (mae.iloc[0] - mae) / (mae.iloc[0] - mae.iloc[-1])
+    return pd.Series(share.round(2).to_numpy(), index=results["Model"], name="Gap closed")
+
+
+def slopes_per_race(df: pd.DataFrame) -> pd.DataFrame:
+    """Degradation (s per lap of tyre age) for every race and compound."""
+    df = add_pace_delta_per_race(df) if "PaceDelta" not in df else df
+    lines = _fit_lines(df, ["RaceId", "Compound", "CompoundNumber"])
+    return pd.DataFrame(
+        [(race, compound, number, slope)
+         for (race, compound, number), (_, slope) in lines.items()],
+        columns=["RaceId", "Compound", "CompoundNumber", "DegSecondsPerLap"],
+    )
