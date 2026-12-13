@@ -5,7 +5,10 @@ This project models tyre degradation from public timing data and uses it to comp
 
 > 🚧 Work in progress. Unofficial fan project, not associated with Formula 1 or the FIA.
 
-<!-- TODO: add the degradation chart here once it is final -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hungary_2025_strategy_dark.png">
+  <img alt="Chart: Hungarian Grand Prix 2025, when to change tyres mattered more than how often. It shows the time a driver loses over the race with a single tyre change, by the lap of that change, compared with the fastest plan (two tyre changes, on laps 17 and 43). Changing on lap 15 loses about 16.5 seconds; laps 31 to 35 are a sweet spot, less than 1 second slower than the fastest plan; changing on lap 40 loses about 3 seconds. Norris changed tyres once, on lap 31, and won." src="docs/hungary_2025_strategy_light.png">
+</picture>
 
 ## Questions
 
@@ -91,6 +94,7 @@ notebooks/
   04_strategy_simulator.ipynb
 scripts/
   fetch_pirelli_compounds.py   builds reference/pirelli_compounds.csv
+  make_readme_figure.py        draws the figure at the top of this README
 reference/
   pirelli_compounds.csv        C1–C6 used as hard/medium/soft at each race
 ```
