@@ -86,23 +86,33 @@ def find_race(year: int, name: str) -> dict:
     return matches[0]
 
 
-def _neutralised_laps(race_control: pd.DataFrame) -> set[int]:
-    """Lap numbers run behind the safety car or VSC, plus the restart lap."""
+def _neutralised_laps(race_control: pd.DataFrame, last_lap: int) -> set[int]:
+    """Lap numbers run behind the safety car or VSC, plus the restart lap.
+
+    A red flag also ends a safety car period (the race restarts without a
+    "safety car in" message). A safety car still out at the end of the race
+    counts until last_lap.
+    """
     laps: set[int] = set()
     if race_control.empty:
         return laps
-    sc = race_control[race_control["category"] == "SafetyCar"].sort_values("date")
+    events = race_control[
+        (race_control["category"] == "SafetyCar") | (race_control["flag"] == "RED")
+    ].sort_values("date")
     start = None
-    for _, msg in sc.iterrows():
+    for _, msg in events.iterrows():
         text = msg["message"].upper()
-        if "DEPLOYED" in text and start is None:
-            start = int(msg["lap_number"])
-        elif ("IN THIS LAP" in text or "ENDING" in text) and start is not None:
-            laps.update(range(start, int(msg["lap_number"]) + 2))
+        lap = int(msg["lap_number"])
+        if msg["flag"] == "RED":
+            laps.update(range(start if start is not None else lap, lap + 2))
             start = None
-    red = race_control[race_control["flag"] == "RED"]
-    for lap in red["lap_number"].dropna().astype(int):
-        laps.update({lap, lap + 1})
+        elif "DEPLOYED" in text and start is None:
+            start = lap
+        elif ("IN THIS LAP" in text or "ENDING" in text) and start is not None:
+            laps.update(range(start, lap + 2))
+            start = None
+    if start is not None:  # race finished behind the safety car
+        laps.update(range(start, last_lap + 1))
     return laps
 
 
@@ -160,7 +170,9 @@ def session_laps(session: dict) -> pd.DataFrame:
         (d, lap) in in_laps for d, lap in zip(df["DriverNumber"], df["LapNumber"])
     ]
 
-    df["IsNeutralised"] = df["LapNumber"].isin(_neutralised_laps(race_control))
+    df["IsNeutralised"] = df["LapNumber"].isin(
+        _neutralised_laps(race_control, last_lap=int(df["LapNumber"].max()))
+    )
 
     # Weather: the latest reading before each lap started.
     weather["date"] = pd.to_datetime(weather["date"], format="ISO8601")
